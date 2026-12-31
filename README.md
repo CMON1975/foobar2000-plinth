@@ -108,9 +108,10 @@ To go back to your previous look, import the configuration you exported in step 
   keeping its left edge; drag it by the title or the gaps between the buttons. Pressed in the bar, the
   button brings back the full window where it was, with your previous always-on-top setting. The strip
   and the bar each remember where you leave them (the bar starts where the strip was), and foobar2000
-  reopens in whichever mode it closed in. From a maximized window it un-maximizes first and maximizes
-  again on the way back (JSplitter 4.3+; with older versions, un-maximize the window yourself before
-  switching).<br>
+  reopens in whichever mode it closed in. In the strip and the bar, a title too long for its space
+  scrolls: it holds at its start for two seconds, moves left, and comes round again. From a maximized
+  window it un-maximizes first and maximizes again on the way back (JSplitter 4.3+; with older versions,
+  un-maximize the window yourself before switching).<br>
   <img src="screenshots/miniplayer.png" width="459" alt="The miniplayer: album art on the left; title and star, artist, album, seek line and controls on the right"><br>
   <img src="screenshots/bar.png" width="431" alt="The bar: shuffle, repeat, miniplayer, back, pause, forward and volume in one row, then the title and star">
 - Playlist drawer: click the playlist name to switch, create, rename or delete playlists. Click,
