@@ -69,9 +69,11 @@ const Plinth = (() => {
 		LEFT: 0x0, CENTER: 0x1, RIGHT: 0x2, VCENTER: 0x4, WORDBREAK: 0x10, SINGLELINE: 0x20,
 		NOCLIP: 0x100, CALCRECT: 0x400, NOPREFIX: 0x800, END_ELLIPSIS: 0x8000,
 	};
-	const LINE = DT.SINGLELINE | DT.VCENTER | DT.NOPREFIX | DT.END_ELLIPSIS;
+	const LINE = DT.SINGLELINE | DT.VCENTER | DT.NOPREFIX;
 
-	const text = (gr, str, f, colour, x, y, w, h, align = DT.LEFT) => gr.GdiDrawText(str, f, colour, x, y, w, h, LINE | align);
+	const text = (gr, str, f, colour, x, y, w, h, align = DT.LEFT) => gr.GdiDrawText(str, f, colour, x, y, w, h, LINE | DT.END_ELLIPSIS | align);
+	// Text cut off at the rect's right edge instead of ending in "...", for a title on the move.
+	const clippedText = (gr, str, f, color, x, y, w, h) => gr.GdiDrawText(str, f, color, x, y, w, h, LINE);
 	const drawGlyph = (gr, name, size, colour, x, y, w, h) =>
 		gr.GdiDrawText(glyph(name), font('icons', size), colour, x, y, w, h, DT.CENTER | DT.VCENTER | DT.SINGLELINE | DT.NOPREFIX);
 	// The inside of a glyph from fills, placed where drawGlyph puts the glyph: its cell centred as DrawText centres
@@ -114,5 +116,5 @@ const Plinth = (() => {
 		try { utils.WriteTextFile(`${debugDir}/${name}`, [].concat(lines).join('\r\n')); } catch (e) { /* ignore */ }
 	};
 
-	return { rgb, hex, withAlpha, palette, scale, px, font, family, glyph, icon, DT, text, drawGlyph, fillGlyph, formatTime, formatLength, IDC, VK, MK, clamp, inRect, debugDir, log };
+	return { rgb, hex, withAlpha, palette, scale, px, font, family, glyph, icon, DT, text, clippedText, drawGlyph, fillGlyph, formatTime, formatLength, IDC, VK, MK, clamp, inRect, debugDir, log };
 })();

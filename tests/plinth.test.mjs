@@ -68,14 +68,13 @@ test('the bar is one row: shuffle, repeat, miniplayer, back, play, forward, volu
 	for (let i = 1; i < row.length; i++) assert.ok(row[i - 1].x + row[i - 1].w <= row[i].x, `${row[i - 1].id} before ${row[i].id}`);
 });
 
-test('a title too long for the bar keeps it at 560, cut with "..." and the star following it inside the edge', () => {
+test('a title too long for the bar keeps it at 560, running up to the star, which stays inside the edge', () => {
 	const env = toBar(loadPlinth({ track: LONG }));
 	assert.equal(env.panel.Width, 560);
-	const title = titleText(env.paint(), (s) => s.endsWith('...'));
-	assert.ok(title, 'title cut');
-	assert.ok(LONG.title.startsWith(title.str.slice(0, -3)), 'cut from the end');
+	const title = titleText(env.paint(), (s) => s === LONG.title);
+	assert.ok(title, 'title drawn whole, for the slot to cut');
 	const fav = env.L.fav;
-	assert.equal(fav.x, title.x + title.w, 'star right after the text');
+	assert.equal(fav.x, title.x + title.w, 'star right after the slot');
 	assert.ok(fav.x + fav.w <= env.panel.Width, 'star inside the bar');
 	assert.ok(env.panel.Width - (fav.x + fav.w) < 30, 'title runs up to the right edge');
 });
@@ -198,4 +197,145 @@ test('the mini and the full window keep their size when the track changes', () =
 	env.click('mini');
 	env.play(TRACK);
 	assert.deepEqual(panelSize(env), [459, 139], 'mini');
+});
+
+// ---- a title too long for the mini or the bar scrolls ---------------------------------------
+const NOCLIP = 0x100, END_ELLIPSIS = 0x8000; // DrawText flags
+const HOLD = 2000; // ms a scrolling title rests at its start
+const STRIPS = { mini: (env) => { env.click('mini'); return env; }, bar: toBar };
+
+// Every copy of the title in a paint, left to right. A scrolling title is drawn twice while its start comes round.
+const titlesIn = (log, { title }) => log.filter((d) => d.op === 'text' && d.str === title).sort((a, b) => a.x - b.x);
+// How far left of its slot the title has moved.
+const offsetOf = (env, track) => {
+	const [title] = titlesIn(env.paint(), track);
+	assert.ok(title, 'title drawn whole');
+	return env.L.title.x - title.x;
+};
+// A strip showing track, its title at the very start of its hold.
+const freshStrip = (mode, track) => {
+	const env = STRIPS[mode](loadPlinth({ track: TRACK }));
+	env.play(track, 0);
+	return env;
+};
+
+for (const mode of ['mini', 'bar']) {
+	test(`${mode}: a title too long holds at its start, moves left at a steady pace, and comes round to hold again`, () => {
+		const env = freshStrip(mode, LONG);
+		const width = Math.ceil(textWidth(LONG.title, 15));
+		assert.equal(offsetOf(env, LONG), 0, 'at its start');
+		env.clock.advance(HOLD);
+		assert.equal(offsetOf(env, LONG), 0, 'held');
+		env.clock.advance(1000);
+		const pace = offsetOf(env, LONG);
+		assert.ok(pace > 0, 'moving left');
+		env.clock.advance(1000);
+		assert.equal(offsetOf(env, LONG), pace * 2, 'as far again in the next second');
+
+		// Run on until the start is back where it began: past the title's own width, so there is a gap.
+		let ms = 2000;
+		while (titlesIn(env.paint(), LONG).length < 2 && ms < 120000) { env.clock.advance(100); ms += 100; }
+		const [out, back] = titlesIn(env.paint(), LONG);
+		assert.ok(back && back.x > out.x + width, 'the start follows the end after a gap');
+		const left = back.x - env.L.title.x;
+		env.clock.advance(Math.ceil((left / pace) * 1000) + 100);
+		assert.equal(offsetOf(env, LONG), 0, 'back at its start');
+		env.clock.advance(HOLD - 200);
+		assert.equal(offsetOf(env, LONG), 0, 'and holding again');
+	});
+
+	test(`${mode}: a scrolling title is cut at the star with no "...", and the star stays put`, () => {
+		const env = freshStrip(mode, LONG);
+		env.paint();
+		const { fav, title: slot } = env.L;
+		assert.equal(fav.x + fav.w, slot.x + slot.w, 'star at the right end');
+		for (let ms = 0; ms < 60000; ms += 700) {
+			const copies = titlesIn(env.paint(), LONG);
+			assert.ok(copies.length > 0, `title drawn at ${ms}`);
+			for (const t of copies) {
+				assert.equal(t.x + t.w, fav.x, `cut at the star at ${ms}`);
+				assert.equal(t.flags & (END_ELLIPSIS | NOCLIP), 0, 'clipped to its rect, no "..."');
+			}
+			assert.deepEqual(env.L.fav, fav, `star still at ${ms}`);
+			env.clock.advance(700);
+		}
+	});
+
+	test(`${mode}: what slides out of the title's slot is covered before anything else is drawn there`, () => {
+		const env = freshStrip(mode, LONG);
+		env.clock.advance(HOLD + 5000);
+		const log = env.paint();
+		const slot = env.L.title;
+		const lastTitle = log.lastIndexOf(titlesIn(log, LONG).at(-1));
+		const cover = log.findIndex((d, i) => i > lastTitle && d.op === 'rect' && d.x <= 0 && d.x + d.w === slot.x && d.y <= slot.y && d.y + d.h >= slot.y + slot.h);
+		assert.ok(cover > 0, 'the space left of the slot is filled over the title');
+		const others = log.map((d, i) => ({ ...d, i })).filter((d) => d.i > 0 && d.i !== cover && d.str !== LONG.title
+			&& d.x < slot.x && d.y < slot.y + slot.h && d.y + d.h > slot.y);
+		assert.ok(others.length > 0, 'the art or the controls are there');
+		for (const d of others) assert.ok(d.i > cover, `${d.op} ${d.str || ''} at ${d.x},${d.y} drawn after the cover`);
+	});
+
+	test(`${mode}: only the title's slot is repainted as it moves, and nothing while it holds`, () => {
+		const env = freshStrip(mode, LONG);
+		assert.equal(offsetOf(env, LONG), 0);
+		env.repaints.length = 0;
+		env.clock.advance(HOLD);
+		assert.equal(env.repaints.length, 0, 'still while holding');
+		env.clock.advance(1000);
+		const { title: slot, fav } = env.L;
+		assert.ok(env.repaints.length >= offsetOf(env, LONG), 'a repaint for each pixel');
+		for (const r of env.repaints) assert.deepEqual(r, { x: slot.x, y: slot.y, w: fav.x - slot.x, h: slot.h });
+	});
+
+	test(`${mode}: a title that fits is drawn as before and runs no timer`, () => {
+		const env = freshStrip(mode, TRACK);
+		assert.equal(env.clock.running, 0);
+		const [title] = titlesIn(env.paint(), TRACK);
+		env.clock.advance(HOLD + 5000);
+		assert.deepEqual(titlesIn(env.paint(), TRACK), [title]);
+		assert.equal(env.L.fav.x, title.x + title.w, 'star right after the text');
+	});
+
+	test(`${mode}: a new title starts from its beginning, but a tag refresh with the same title doesn't restart it`, () => {
+		const env = freshStrip(mode, LONG);
+		env.clock.advance(HOLD + 3000);
+		const moved = offsetOf(env, LONG);
+		assert.ok(moved > 0);
+		env.call('on_metadb_changed', { Find: () => 0 }, true);
+		assert.equal(offsetOf(env, LONG), moved, 'where it was');
+		const next = { ...TRACK, title: `${LONG.title} (Reprise)` };
+		env.play(next, 0);
+		assert.equal(offsetOf(env, next), 0, 'the new title at its start');
+		env.clock.advance(HOLD);
+		assert.equal(offsetOf(env, next), 0, 'with its full hold');
+		assert.equal(env.clock.running, 1, 'one timer, not one per title');
+		env.play(TRACK, 0);
+		assert.equal(env.clock.running, 0, 'and none once a title fits');
+	});
+}
+
+test('going from the mini to the bar starts the title over, and the full window stops it and cuts with "..."', () => {
+	const wide = { ...TRACK, title: LONG.title.repeat(3) }; // too long for the full window as well
+	const env = freshStrip('mini', wide);
+	env.clock.advance(HOLD + 3000);
+	assert.ok(offsetOf(env, wide) > 0);
+	env.click('mini', 0);
+	assert.equal(env.state.bar, true);
+	assert.equal(offsetOf(env, wide), 0, 'at its start in the bar');
+	env.clock.advance(HOLD + 3000);
+	assert.ok(offsetOf(env, wide) > 0);
+	env.click('mini', 0);
+	assert.equal(env.state.mini, false);
+	assert.equal(env.clock.running, 0, 'no timer left');
+	const log = env.paint();
+	assert.equal(titlesIn(log, wide).length, 0);
+	assert.ok(titleText(log, (s) => s.endsWith('...') && wide.title.startsWith(s.slice(0, -3))), 'cut with "..."');
+});
+
+test('a title is scrolling from the start when foobar2000 reopens as the bar', () => {
+	const first = toBar(loadPlinth({ track: LONG }));
+	const { X: x, Y: y, Width: w, Height: h } = first.win;
+	const env = loadPlinth({ track: LONG, props: { ...first.props }, rect: { x, y, w, h } });
+	env.clock.advance(HOLD + 5000);
+	assert.ok(offsetOf(env, LONG) > 0);
 });

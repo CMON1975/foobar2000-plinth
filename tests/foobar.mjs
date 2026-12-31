@@ -15,7 +15,7 @@ export const textWidth = (str, size) => Array.from(str).length * size * 0.5;
 
 function graphics(log) {
 	return {
-		GdiDrawText: (str, f, colour, x, y, w, h) => log.push({ op: 'text', str, size: f.Size, colour, x, y, w, h }),
+		GdiDrawText: (str, f, colour, x, y, w, h, flags) => log.push({ op: 'text', str, size: f.Size, colour, x, y, w, h, flags }),
 		CalcTextWidth: (str, f) => textWidth(str, f.Size),
 		CalcTextHeight: (str, f) => f.Size * 1.25,
 		FillSolidRect: (x, y, w, h, colour) => log.push({ op: 'rect', x, y, w, h, colour }),
@@ -47,6 +47,7 @@ function fakeClock() {
 			return id;
 		},
 		clear(id) { timers.delete(id); },
+		get running() { return timers.size; }, // timers still to fire
 		// Runs every timer due in the next ms milliseconds, in order.
 		advance(ms) {
 			const end = now + ms;
@@ -97,6 +98,7 @@ export function loadPlinth({ props = {}, track = null, powershell = true, rect =
 	const border = () => (win.thick ? BORDER : 0);
 	const caption = () => (win.frame === FRAME.Default ? CAPTION : 0);
 
+	const repaints = []; // the rects the script asked to have repainted
 	const panel = {
 		ID: 7, DPI: 96, Width: 0, Height: 0,
 		GetProperty(name, def) {
@@ -106,7 +108,7 @@ export function loadPlinth({ props = {}, track = null, powershell = true, rect =
 			return def;
 		},
 		SetProperty(name, v) { props[name] = v; },
-		Repaint() {}, RepaintRect() {}, SetCursor() {},
+		Repaint() {}, RepaintRect: (x, y, w, h) => repaints.push({ x, y, w, h }), SetCursor() {},
 		SetTimeout: (fn, ms) => clock.add(fn, ms, false),
 		SetInterval: (fn, ms) => clock.add(fn, ms, true),
 		ClearTimeout: (id) => clock.clear(id),
@@ -186,7 +188,7 @@ export function loadPlinth({ props = {}, track = null, powershell = true, rect =
 
 	const js = (expr) => vm.runInContext(expr, ctx);
 	const env = {
-		win, panel, props, fb, runs, clock, js,
+		win, panel, props, fb, runs, repaints, clock, js,
 		get state() { return js('state'); },
 		get L() { return js('L'); },
 		call: (name, ...args) => ctx[name](...args),
@@ -210,12 +212,12 @@ export function loadPlinth({ props = {}, track = null, powershell = true, rect =
 			if (!r) throw new Error(`no ${id} in the layout`);
 			env.clickAt(r.x + Math.floor(r.w / 2), r.y + Math.floor(r.h / 2), settle);
 		},
-		// Starts playing t from the top, as foobar2000 reports a new track.
-		play(t) {
+		// Starts playing t from the top, as foobar2000 reports a new track, then lets timers due in the next settle ms run.
+		play(t, settle = 1000) {
 			handle = handleOf(t);
 			Object.assign(fb, { IsPlaying: true, PlaybackLength: t.length, PlaybackTime: 0 });
 			ctx.on_playback_new_track(handle);
-			clock.advance(1000);
+			clock.advance(settle);
 		},
 	};
 	clock.advance(1000);

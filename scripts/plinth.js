@@ -8,7 +8,7 @@
 
 include(`${PLINTH_DIR}lib/common.js`);
 
-const { palette: C, px, font, text, drawGlyph, fillGlyph, DT, clamp, inRect, withAlpha } = Plinth;
+const { palette: C, px, font, text, clippedText, drawGlyph, fillGlyph, DT, clamp, inRect, withAlpha } = Plinth;
 
 const DRAWERS = {
 	library: { caption: 'Library', side: 'left', width: 520 },
@@ -80,6 +80,7 @@ function refreshInfo(reloadArt) {
 	if (state.bar) {
 		if (state.w > 0 && barWidth() !== window.Width) fitMiniWindow(fb.Window.X, fb.Window.Y);
 	} else if (state.mini) layout(); // the time slots are sized from the track length
+	updateTitleScroll();
 	window.Repaint();
 }
 
@@ -369,6 +370,43 @@ function barWidth() {
 	return Math.min(px(BAR.w), end + px(BAR.padX));
 }
 
+// ---- scrolling title ---------------------------------------------------------------------
+// In the mini and the bar, a title wider than its slot holds at its start, moves left at a steady pace,
+// and comes round again after a gap. Its place is worked out from the clock, so a late timer makes it
+// skip ahead, not slow down.
+const SCROLL = { hold: 2000, speed: 32, gap: 40 }; // ms at the start; px a second; px from the title's end to its start coming round
+const titleScroll = { key: '', loop: 0, start: 0, timer: null }; // loop: px from one start to the next, 0 while the title fits
+
+// The width the title can take: the favorites star's button follows it.
+const titleSlot = () => Math.max(0, L.title.w - px(sizes().favBox));
+
+// Starts the scroll over when the title or its slot's width changes, and stops it when the title fits or
+// the full window is back. Call it after either may have changed; when neither has, the title keeps moving.
+function updateTitleScroll() {
+	const slot = state.mini && info.handle && L.title ? titleSlot() : 0;
+	const w = slot > 0 ? textWidth(info.title, font('light', SIZES.mini.title[0])) : 0;
+	const key = w > slot ? `${slot}|${info.title}` : '';
+	if (key === titleScroll.key) return;
+	window.ClearTimeout(titleScroll.timer);
+	Object.assign(titleScroll, { key, loop: key ? w + px(SCROLL.gap) : 0, start: Date.now(), timer: null });
+	if (key) awaitTitleStep();
+}
+
+// How far left the title is now, and the ms until it's a pixel further.
+function titleStep() {
+	const { hold } = SCROLL, speed = px(SCROLL.speed) / 1000, { loop, start } = titleScroll;
+	const t = (Date.now() - start) % (hold + loop / speed);
+	const offset = Math.max(0, Math.floor((t - hold) * speed));
+	return { offset, wait: Math.max(1, Math.ceil(hold + (offset + 1) / speed - t)) };
+}
+
+function awaitTitleStep() {
+	titleScroll.timer = window.SetTimeout(() => {
+		window.RepaintRect(L.title.x, L.title.y, titleSlot(), L.title.h);
+		awaitTitleStep();
+	}, titleStep().wait);
+}
+
 // ---- child panels ------------------------------------------------------------------------
 const panelCache = {};
 function panel(name) {
@@ -457,6 +495,16 @@ function paintArt(gr) {
 	gr.DrawImage(img, fit.x, fit.y, fit.w, fit.h, 0, 0, img.Width, img.Height);
 }
 
+// GDI cuts the title at the slot's right edge, but what has moved out on the left still shows, so it's
+// painted over. Whatever else is drawn there (the mini's art, the bar's controls) has to come later.
+function paintScrollingTitle(gr, f) {
+	const { x, y, h } = L.title, right = x + titleSlot(), first = x - titleStep().offset;
+	for (const tx of [first, first + titleScroll.loop]) {
+		if (tx < right) clippedText(gr, info.title, f, C.t1, tx, y, right - tx, h);
+	}
+	gr.FillSolidRect(0, y, x, h, C.g1);
+}
+
 function paintInfo(gr) {
 	const S = sizes();
 	L.fav = null;
@@ -466,18 +514,23 @@ function paintInfo(gr) {
 	}
 	// The favorites button follows the title's text, so the title gives up the button's width. When
 	// centred, title and star are centred as a pair, measured to the star, not the padding after it.
-	const box = px(S.favBox), tw = Math.max(0, L.title.w - box);
+	const box = px(S.favBox), tw = titleSlot();
 	let titleFont;
 	for (const size of S.title) {
 		titleFont = font('light', size);
 		if (gr.CalcTextWidth(info.title, titleFont) <= tw) break;
 	}
-	const title = ellipsize(gr, info.title, titleFont, tw);
-	const titleW = Math.ceil(gr.CalcTextWidth(title, titleFont));
-	const after = favPad(S);
-	const tx = S.align === DT.CENTER ? L.title.x + Math.round((L.title.w - titleW - box + after) / 2) : L.title.x;
-	text(gr, title, titleFont, C.t1, tx, L.title.y, titleW, L.title.h);
-	L.fav = { x: tx + titleW, y: L.title.y, w: box, h: L.title.h };
+	let favX = L.title.x + tw;
+	if (titleScroll.loop) paintScrollingTitle(gr, titleFont);
+	else {
+		const title = ellipsize(gr, info.title, titleFont, tw);
+		const titleW = Math.ceil(gr.CalcTextWidth(title, titleFont));
+		const after = favPad(S);
+		const tx = S.align === DT.CENTER ? L.title.x + Math.round((L.title.w - titleW - box + after) / 2) : L.title.x;
+		text(gr, title, titleFont, C.t1, tx, L.title.y, titleW, L.title.h);
+		favX = tx + titleW;
+	}
+	L.fav = { x: favX, y: L.title.y, w: box, h: L.title.h };
 	button(gr, 'fav', 'star', S.fav, info.favorite ? C.t1 : C.t3, info.favorite);
 	if (state.bar) return;
 	text(gr, info.artist, font('regular', S.artist), C.t2, L.artist.x, L.artist.y, L.artist.w, L.artist.h, S.align);
@@ -551,9 +604,12 @@ function paintChrome(gr) {
 
 function paint(gr) {
 	gr.FillSolidRect(0, 0, state.w, state.h, C.g1);
-	if (!state.mini) paintDrawerFrames(gr);
-	if (!state.bar) paintArt(gr);
+	if (!state.mini) {
+		paintDrawerFrames(gr);
+		paintArt(gr);
+	}
 	paintInfo(gr);
+	if (state.mini && !state.bar) paintArt(gr); // over a title scrolling out to the left
 	if (!state.bar) paintSeek(gr);
 	paintControls(gr);
 	if (!state.mini) paintChrome(gr);
@@ -652,6 +708,7 @@ function setMini(on, bar = false) {
 	state.hover = state.pressed = state.seek = null;
 	state.volDrag = false;
 	layout();
+	updateTitleScroll();
 	applyPanels();
 	window.Repaint();
 }
@@ -867,6 +924,7 @@ function on_size(w, h) {
 	state.h = h;
 	if (w <= 0 || h <= 0) return;
 	layout();
+	updateTitleScroll();
 	applyPanels();
 }
 
